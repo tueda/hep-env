@@ -1,0 +1,17 @@
+diff --git a/madanalysis/interpreter/ma5_interpreter.py b/madanalysis/interpreter/ma5_interpreter.py
+--- a/madanalysis/interpreter/ma5_interpreter.py
++++ b/madanalysis/interpreter/ma5_interpreter.py
+@@ -153,2 +153,3 @@
+-        if not no_compilation:
++        # Even the prebuilt library check writes TestSampleAnalyzer.log.
++        if not no_compilation and not os.environ.get("MA5_READ_ONLY"):
+             self.compile()
+diff --git a/madanalysis/misc/freeze_environment.py b/madanalysis/misc/freeze_environment.py
+--- a/madanalysis/misc/freeze_environment.py
++++ b/madanalysis/misc/freeze_environment.py
+@@ -45,3 +45,4 @@
+         self.ma5_environ.update(os.environ)
+-        self.main.archi_info.save(self.main.archi_info.ma5dir+'/tools/architecture.ma5',log_failure_as_error=False)
++        if not os.environ.get("MA5_READ_ONLY"):
++            self.main.archi_info.save(self.main.archi_info.ma5dir+'/tools/architecture.ma5',log_failure_as_error=False)
+         os.environ.clear()

@@ -1,0 +1,12 @@
+diff --git a/madgraph/iolibs/export_cpp.py b/madgraph/iolibs/export_cpp.py
+--- a/madgraph/iolibs/export_cpp.py
++++ b/madgraph/iolibs/export_cpp.py
+@@ -2843,5 +2843,8 @@
+           "                            os.path.abspath(__file__)] + sys.argv[1:])\n"
+         + "sys.path.append(%r)\n" % mg5_dir
++        + "sys.dont_write_bytecode = True\n"
++          "from mg7_runtime import initialize\n"
++          "initialize()\n"
+         + "from madgraph.mg7.launch import main\n"
+           "if __name__ == '__main__':\n"
+           "    os.chdir(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))\n"

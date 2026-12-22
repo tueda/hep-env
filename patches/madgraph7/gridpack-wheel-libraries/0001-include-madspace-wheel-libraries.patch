@@ -1,0 +1,16 @@
+diff --git a/madgraph/mg7/madgraph_process.py b/madgraph/mg7/madgraph_process.py
+--- a/madgraph/mg7/madgraph_process.py
++++ b/madgraph/mg7/madgraph_process.py
+@@ -3191,6 +3191,11 @@
+         if run_card["gridpack"]["include_madspace"]:
++            install_dir = os.path.join(gridpack_path, "madspace", "install")
++            # Linux wheels look for their BLAS libraries next to the package.
++            libs = _INSTALL_DIR / "madspace.libs"
++            if libs.is_dir():
++                shutil.copytree(libs, os.path.join(install_dir, libs.name))
+             shutil.copytree(
+                 _INSTALL_DIR / "madspace",
+-                os.path.join(gridpack_path, "madspace", "install", "madspace"),
++                os.path.join(install_dir, "madspace"),
+                 ignore=shutil.ignore_patterns("include"),
+             )
