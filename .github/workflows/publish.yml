@@ -459,29 +459,30 @@ jobs:
         run: |-
           set -euo pipefail
 
-          amd64_file="$ENVIRONMENT_DIR/linux-amd64.txt"
-          arm64_file="$ENVIRONMENT_DIR/linux-arm64.txt"
-          amd64_mg5_version=$(sed -n \
-            's/^mg5_aMC_version=//p' "$amd64_file")
-          arm64_mg5_version=$(sed -n \
-            's/^mg5_aMC_version=//p' "$arm64_file")
+          # shellcheck disable=SC2016  # Markdown backticks are literal.
+          print_version() {
+            local name=$1 key=$2
+            local amd64 arm64
+            amd64=$(sed -n "s/^${key}=//p" "$ENVIRONMENT_DIR/linux-amd64.txt")
+            arm64=$(sed -n "s/^${key}=//p" "$ENVIRONMENT_DIR/linux-arm64.txt")
+
+            if [[ -n $amd64 && $amd64 == "$arm64" ]]; then
+              printf -- '- %s %s\n' "$name" "$amd64"
+            else
+              printf '\n> [!WARNING]\n'
+              printf '> %s versions are missing or differ between architectures:\n' "$name"
+              printf '> - `linux/amd64`: `%s`\n' "${amd64:-not detected}"
+              printf '> - `linux/arm64`: `%s`\n\n' "${arm64:-not detected}"
+            fi
+          }
 
           release_notes="$RUNNER_TEMP/release-notes.md"
           # shellcheck disable=SC2016  # Markdown backticks are literal.
           {
             printf '`%s:%s`\n\n' "$IMAGE" "$REF_TAG"
-            if [[ -n $amd64_mg5_version &&
-              -n $arm64_mg5_version &&
-              $amd64_mg5_version == "$arm64_mg5_version" ]]; then
-              printf 'MadGraph5_aMC@NLO %s\n\n' "$amd64_mg5_version"
-            else
-              amd64_mg5_version=${amd64_mg5_version:-not detected}
-              arm64_mg5_version=${arm64_mg5_version:-not detected}
-              printf '> [!WARNING]\n'
-              printf '> MadGraph5_aMC@NLO versions are missing or differ between architectures:\n'
-              printf '> - `linux/amd64`: `%s`\n' "$amd64_mg5_version"
-              printf '> - `linux/arm64`: `%s`\n\n' "$arm64_mg5_version"
-            fi
+            print_version 'MadGraph5_aMC@NLO' mg5_aMC_version
+            print_version 'MadGraph7' madgraph_version
+            echo
             for architecture in amd64 arm64; do
               printf '<details>\n\n<summary>linux/%s</summary>\n\n```\n' \
                 "$architecture"
