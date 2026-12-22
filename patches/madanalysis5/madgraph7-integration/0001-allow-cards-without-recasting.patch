@@ -1,0 +1,27 @@
+diff --git a/madanalysis/IOinterface/madgraph_interface.py b/madanalysis/IOinterface/madgraph_interface.py
+--- a/madanalysis/IOinterface/madgraph_interface.py
++++ b/madanalysis/IOinterface/madgraph_interface.py
+@@ -43,4 +43,6 @@
+         self.has_root           = True
+         self.has_matplotlib     = True
++        self.has_pad            = True
++        self.has_padma5         = True
+         self.has_delphes        = True
+         self.has_delphesMA5tune = True
+@@ -282,3 +284,5 @@
+         # recasting
+-        if self.has_root and (self.has_delphes or self.has_delphesMA5tune):
++        use_pad = self.has_delphes and self.has_pad
++        use_padma5 = self.has_delphesMA5tune and self.has_padma5
++        if self.has_root and (use_pad or use_padma5):
+             self.card.append('\n# Recasting')
+@@ -294,3 +298,3 @@
+               os.path.abspath(os.path.join(os.path.dirname(os.path.realpath( __file__ )),os.pardir,os.pardir))
+-            if self.has_delphes:
++            if use_pad:
+                 cpath = os.path.normpath(os.path.join(ma5dir,'PAD'))
+@@ -299,3 +303,3 @@
+                 self.card+= tmp
+-            if self.has_delphesMA5tune:
++            if use_padma5:
+                 cpath = os.path.normpath(os.path.join(ma5dir,'PADForMA5tune'))

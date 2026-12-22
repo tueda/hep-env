@@ -1,0 +1,12 @@
+diff --git a/madgraph/iolibs/export_cpp.py b/madgraph/iolibs/export_cpp.py
+--- a/madgraph/iolibs/export_cpp.py
++++ b/madgraph/iolibs/export_cpp.py
+@@ -3373,4 +3373,8 @@
+             if ma5 is None:
+                 return
++            # Delphes reconstruction works without the Public Analysis Database.
++            session = ma5.main.session_info
++            ma5.main.madgraph.has_pad = session.has_pad
++            ma5.main.madgraph.has_padma5 = session.has_padma5
+             logger.info('Generating MadAnalysis5 default cards tailored to this process')
+             for lvl in ('parton', 'hadron'):

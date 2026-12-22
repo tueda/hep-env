@@ -1,0 +1,58 @@
+diff --git a/vendor/py8main/mg5amc_bstrahl.cc b/vendor/py8main/mg5amc_bstrahl.cc
+--- a/vendor/py8main/mg5amc_bstrahl.cc
++++ b/vendor/py8main/mg5amc_bstrahl.cc
+@@ -39,7 +39,9 @@
+ #include "Pythia8/Pythia.h"
+ #include "Pythia8/Streams.h"
++#include <algorithm>
+ #include <cmath>
+ #include <cstring>
+ #include <fstream>
++#include <iomanip>
+ #include <iostream>
+ #include <sstream>
+@@ -173,16 +175,16 @@
+       tags(tagsIn), iEv(0) {}
+
+-  bool setEvent(int idProc = 0) override {
+-    if (!LHAupLHEF::setEvent(idProc)) return false;
++  bool setEvent(int = 0) override {
++    // LHAup::particles is private in Pythia 8.317. Boost the buffer
++    // between the two steps of LHAupLHEF::setEvent instead.
++    if (!setNewEventLHEF()) return false;
++    auto& particles = particlesSave;
+     pair<double, double> y = tags->get(iEv);
+     ++iEv;
+     double sum = y.first + y.second;
+-    if (sum <= 0.) return true;
++    if (sum <= 0.) return setOldEventLHEF();
+     double beta = (y.first - y.second) / sum;
+-    if (std::abs(beta) < 1e-15) return true;
++    if (std::abs(beta) < 1e-15) return setOldEventLHEF();
+     double gamma = 1. / std::sqrt(1. - beta * beta);
+-    // 'particles' is what LHAup::e()/pz() serve to Pythia; particlesSave
+-    // is the separate buffer used when writing an LHEF back out, so
+-    // boosting that one instead is a silent no-op.
+     // Entry 0 is the empty placeholder of the Les Houches record.
+     for (size_t i = 1; i < particles.size(); ++i) {
+@@ -192,5 +194,5 @@
+       particles[i].pzPart = gamma * (pz - beta * e);
+     }
+-    return true;
++    return setOldEventLHEF();
+   }
+
+@@ -351,4 +353,13 @@
+   // counts out of this, so it has to be the standard Pythia summary.
+   pythia.stat();
++  // MG7 only stores the shower output after main164's completion line.
++  if (pythia.info.nAccepted() == 0 ||
++      pythia.info.nAccepted() != std::min<long>(nEvent, tags.nEventSeen())) {
++    cout << " Run was not completed: incomplete beamstrahlung shower" << endl;
++    return 1;
++  }
++  cout << " Inclusive cross section:   " << scientific << setprecision(8)
++       << pythia.info.sigmaGen() << "  +-  " << pythia.info.sigmaErr()
++       << " mb" << endl;
+
+   return 0;

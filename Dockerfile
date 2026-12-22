@@ -1,4 +1,4 @@
-FROM hepdock/root:6.34.02-ubuntu24.04
+FROM hepdock/root:6.34.02-ubuntu24.04 AS mg5
 
 LABEL org.opencontainers.image.source="https://github.com/tueda/hep-env"
 LABEL org.opencontainers.image.description="Container image for high-energy physics tools"
@@ -161,6 +161,119 @@ RUN $MA5_DIR/bin/ma5 -bf \
     && rm $MA5_DIR/.ma5history \
     && touch $DATA_DIR/.ma5history \
     && ln -s $DATA_DIR/.ma5history $MA5_DIR/.ma5history
+
+ARG PYTHIA8_EXAMPLES=$HEPTOOLS_DIR/pythia8/share/Pythia8/examples
+
+FROM mg5 AS mg7-source
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ARG MG7_URL=https://github.com/MadGraphTeam/MadGraph7/releases/download/v1.0.0/MG7_v1.0.0.tar.gz
+ARG MG7_SHA256=7224e75acd71e0672a70c2fd98c89b5e4d8deae0130b6b20fc1c4d7fbb1161f0
+
+RUN wget -q -O mg7.tar.gz "$MG7_URL" \
+    && echo "$MG7_SHA256  mg7.tar.gz" | sha256sum -c - \
+    && mkdir MG7 \
+    && tar -xzf mg7.tar.gz --strip-components=1 -C MG7 \
+    && test -x MG7/bin/madgraph
+
+# MG7 looks for MadSpace under madspace/install on both architectures.
+FROM mg7-source AS madspace-amd64
+
+RUN python3 -m pip install --no-cache-dir --no-deps --no-compile \
+    --only-binary=:all: --target MG7/madspace/install madspace==1.0.0
+
+# MadSpace 1.0.0 has no Linux arm64 wheel. Build the bundled sources.
+# cspell:ignore libblas BLAS OPENBLAS
+FROM mg7-source AS madspace-arm64
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libblas-dev=3.12.* \
+    && rm -rf /var/lib/apt/lists/*
+
+# Use the system's shared BLAS. Ubuntu's static libblas.a is not PIC.
+RUN CMAKE_BUILD_PARALLEL_LEVEL=2 python3 -m pip install --no-cache-dir --no-deps --no-compile \
+    --target MG7/madspace/install \
+    -Ccmake.define.ENABLE_OPENBLAS=OFF \
+    -Ccmake.define.BLA_PREFER_PKGCONFIG=ON \
+    ./MG7/madspace
+
+# Select the local stage for the target architecture.
+# hadolint ignore=DL3006
+FROM madspace-${TARGETARCH} AS mg7-build
+
+# Fail the build on a MadSpace source mismatch that MG7 only warns about.
+RUN source_hash=$(python3 MG7/madspace/source_hash.py) \
+    && installed_hash=$(PYTHONPATH=/opt/MG7/madspace/install python3 -B -c 'import madspace; print(madspace.SOURCE_HASH)') \
+    && test "$source_hash" = "$installed_hash"
+
+RUN --mount=type=bind,source=scripts/apply-patches.sh,target=/tmp/apply-patches.sh,readonly \
+    --mount=type=bind,source=patches/madgraph7,target=/tmp/patches,readonly \
+    /tmp/apply-patches.sh /tmp/patches/gridpack-wheel-libraries /opt/MG7 \
+    && /tmp/apply-patches.sh /tmp/patches/pythia8-beamstrahlung /opt/MG7 \
+    && /tmp/apply-patches.sh /tmp/patches/initialize-process /opt/MG7 \
+    && /tmp/apply-patches.sh /tmp/patches/madanalysis5-compatibility /opt/MG7
+
+# Compile MadLoop dependencies in the process output tree. The internal
+# mode cannot use Ninja or COLLIER, but MG7 still tries to install them
+# under /opt on the first NLO output unless Ninja is disabled.
+RUN printf '%s\n' \
+    'set auto_update 0' \
+    'set output_dependencies internal' \
+    'set ninja None' \
+    'set collier None' \
+    "set lhapdf $HEPTOOLS_DIR/lhapdf6_py3/bin/lhapdf-config" \
+    "set pythia8_path $HEPTOOLS_DIR/pythia8" \
+    "set hepmc_path $HEPTOOLS_DIR/hepmc" \
+    "set delphes_path $DELPHES_HOME" \
+    "set madanalysis5_path $MA5_BASE" >/tmp/mg7.cmd \
+    && PYTHONDONTWRITEBYTECODE=1 MG7/bin/madgraph /tmp/mg7.cmd \
+    && while read -r _ key value; do \
+        grep -q "^$key = $value " MG7/input/mg7_configuration.txt \
+            || { echo "MG7 did not save $key = $value" >&2; exit 1; }; \
+    done </tmp/mg7.cmd \
+    && test -x "$PYTHIA8_EXAMPLES/main164"
+
+# MLM matching needs a second main164 for differential jet rates. Build it
+# here so that MG7 never has to compile it in MG5's Pythia8 installation.
+# cspell:ignore djrs
+RUN PYTHONPATH=/opt/MG7:$PYTHONPATH python3 -B - "$HEPTOOLS_DIR/pythia8" <<'PY'
+import sys
+from madgraph.various.misc import get_pythia8_main164
+
+get_pythia8_main164(sys.argv[1], hepmc_version=2, jet_sample_djrs=True)
+PY
+
+# MG7 uses a separate Pythia8 main for beamstrahlung. Only the examples
+# Makefile defines HEPMC2_OPTS, so pass it to MG7's makefile explicitly.
+# cspell:ignore beamstrahlung mgbstrahl bstrahl DHEPMC
+# hadolint ignore=SC2016
+RUN make -C MG7/vendor/py8main -f Makefile.mgbstrahl \
+    PYTHIA8="$HEPTOOLS_DIR/pythia8" \
+    'HEPMC2_OPTS=$(HEPMC2_INCLUDE) $(HEPMC2_LIB) -DHEPMC2' \
+    && mv MG7/vendor/py8main/mg5amc_bstrahl "$PYTHIA8_EXAMPLES/"
+
+# Both versions write py3_model.pkl next to the UFO files. Keep MG7's
+# models and editable configuration separate from MG5's data.
+RUN mkdir MG7/defaults \
+    && mv MG7/models MG7/input/mg7_configuration.txt MG7/defaults/ \
+    && ln -s /data/mg7/models MG7/models \
+    && ln -s /data/mg7/mg7_configuration.txt MG7/input/mg7_configuration.txt
+
+FROM mg5
+# Keep MA5's normal behavior for MG5 and the standalone command.
+RUN --mount=type=bind,source=scripts/apply-patches.sh,target=/tmp/apply-patches.sh,readonly \
+    --mount=type=bind,source=patches/madanalysis5/madgraph7-integration,target=/tmp/patches,readonly \
+    /tmp/apply-patches.sh /tmp/patches "$MA5_BASE"
+
+ARG DJR_DIR=$PYTHIA8_EXAMPLES/main164_djr
+# MG7 checks the adjacent source for supported jet analysis settings.
+COPY --from=mg7-build $DJR_DIR/main164 $DJR_DIR/main164.cc $DJR_DIR/BUILD_STAMP $DJR_DIR/
+COPY --from=mg7-build $PYTHIA8_EXAMPLES/mg5amc_bstrahl $PYTHIA8_EXAMPLES/
+COPY --from=mg7-build /opt/MG7 /opt/MG7
+# MG7 invokes its own bin/madgraph with Python for NLO decay widths.
+COPY --chmod=755 scripts/mg7_runtime.py /opt/MG7/mg7_runtime.py
+RUN mkdir -p /opt/bin && ln -s /opt/MG7/mg7_runtime.py /opt/bin/madgraph
+ENV PATH="$PATH:/opt/bin"
 
 WORKDIR /work
 CMD ["/bin/bash"]

@@ -196,6 +196,14 @@ mg5_aMC_version() {
   echo 'exit' | mg5_aMC | grep -i version | first_line | sed 's/^.*version//i' | awk '{print $1}'
 }
 
+madgraph_version() {
+  awk '$1 == "version" { print $3; exit }' /opt/MG7/VERSION
+}
+
+madspace_version() {
+  PYTHONPATH=/opt/MG7/madspace/install python3 -c 'from importlib.metadata import version; print(version("madspace"))'
+}
+
 cudacpp_version() {
   awk '$1 == "cudacpp_version" { print $3; exit }' \
     "$(dirname "$(command -v mg5_aMC)")/../PLUGIN/CUDACPP_OUTPUT/VERSION.txt"
@@ -261,6 +269,8 @@ for f in \
   form_version \
   root_version \
   mg5_aMC_version \
+  madgraph_version \
+  madspace_version \
   cudacpp_version \
   lhapdf_version \
   eMELA_version \

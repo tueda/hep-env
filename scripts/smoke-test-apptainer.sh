@@ -111,7 +111,7 @@ fi
 cleanup_smoke_dir=1
 
 started_at=$(date +%s)
-if timeout --foreground --signal=TERM --kill-after=10s 180s \
+if timeout --foreground --signal=TERM --kill-after=10s 300s \
   apptainer exec \
   --cleanenv \
   --no-home \

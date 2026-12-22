@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Run the shared MG5 -> Pythia8 -> Delphes -> ROOT -> MA5 smoke workflow.
+# Exercise Pythia8, Delphes, ROOT and MadAnalysis5 with MG5 and MG7.
 # This script runs inside the image and intentionally contains no
 # Docker- or Apptainer-specific mount logic.
 # cspell:ignore xtics ylabel
@@ -14,6 +14,9 @@ ma5_output=$smoke_dir/ma5-output
 smoke_log=$smoke_dir/smoke.log
 lhapdf_log=$smoke_dir/lhapdf-check.log
 mg5_log=$smoke_dir/mg5.log
+mg7_log=$smoke_dir/mg7.log
+mg7_dir=$smoke_dir/mg7
+mg7_run=$mg7_dir/Events/run_01
 ma5_log=$smoke_dir/ma5.log
 root_log=$smoke_dir/root-check.log
 histogram_log=$smoke_dir/histogram-check.log
@@ -51,6 +54,9 @@ diagnose() {
     if [[ $termination_signal != SIGINT ]]; then
       tail_log "$lhapdf_log"
       tail_log "$mg5_log"
+      tail_log "$mg7_log"
+      tail_log "$mg7_run/tag_1_pythia8.log"
+      tail_log "$mg7_run/tag_1_delphes.log"
       tail_log "$run_dir/tag_1_pythia8.log"
       tail_log "$run_dir/tag_1_delphes.log"
       tail_log "$ma5_log"
@@ -504,11 +510,152 @@ EOF
 done
 last_completed_stage=$current_stage
 
+current_stage='MG7 CPU generation, Pythia8, Delphes and MadAnalysis5'
+stage "generating pp > t t~ with MG7 and $smoke_events events"
+# NLO decay widths invoke this file directly with the Python interpreter.
+python3 -B /opt/MG7/bin/madgraph --help >/dev/null
+cat >"$smoke_dir/mg7.cmd" <<EOF
+import model sm
+generate p p > t t~
+output mg7 $mg7_dir
+launch
+shower=Pythia8
+detector=Delphes
+analysis=MadAnalysis5
+set HEPMCoutput:format hepmc2
+set run.device ["cpu"]
+set beam.pdf NNPDF23_lo_as_0130_qed
+set generation.events $smoke_events
+set systematics.enable False
+set output.output_format lhe
+set gridpack.run_mode regular
+set gridpack.save_gridpack True
+set gridpack.compress False
+EOF
+
+started_at=$SECONDS
+run_logged "$mg7_log" madgraph "$smoke_dir/mg7.cmd" </dev/null
+mg7_seconds=$((SECONDS - started_at))
+[[ $(readlink -f /opt/MG7/models) == /data/mg7/models ]]
+grep -Fq 'Pythia8 shower done' "$mg7_log"
+grep -Fq '/opt/MG5_aMC/HEPTools/pythia8/share/Pythia8/examples/main164 ' \
+  "$mg7_run/run_shower.sh"
+mg7_hepmc_events=$(gzip -cd "$mg7_run/tag_1_pythia8_events.hepmc.gz" | grep -c '^E ')
+((mg7_hepmc_events > 0))
+last_completed_stage=$current_stage
+
+current_stage='MG7 gridpack CPU backend'
+# Missing shared libraries may only surface when loading the CPU backend.
+PYTHONPATH="$mg7_run/gridpack/madspace/install" \
+  python3 -B -c 'import madspace; madspace.cpu_device()'
+last_completed_stage=$current_stage
+
+current_stage='MG7 shower, analysis, PDF and LHE validation'
+python3 -B - "$mg7_dir" "$smoke_events" "$mg7_hepmc_events" <<'PY'
+import gzip
+import math
+import os
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+import uproot
+
+sys.path.insert(0, "/opt/MG7")
+from madgraph.mg7.options import load_mg5_options
+from madgraph.various import misc, py8_bstrahl
+
+process = Path(sys.argv[1])
+requested = int(sys.argv[2])
+showered = int(sys.argv[3])
+run = process / "Events/run_01"
+
+# main164 can exit successfully after aborting a run. MG7 concatenates
+# the logs of parallel showers, so check each one, including the first.
+log = (run / "tag_1_pythia8.log").read_bytes()
+sections = log.split(b" -> Pythia8 log file for ")
+for index, section in enumerate(sections[1:] or sections):
+    if b"Run was not completed" in section or b"Inclusive cross section:" not in section:
+        raise SystemExit(f"MG7 Pythia8 shower {index} did not finish")
+
+with (process / "Cards/run_card.toml").open("rb") as source:
+    card = tomllib.load(source)
+if card["run"]["device"] != ["cpu"]:
+    raise SystemExit("MG7 did not select the CPU")
+pdf = "NNPDF23_lo_as_0130_qed"
+options = load_mg5_options(str(process))
+paths = misc.resolve_lhapdf(options)
+if (
+    card["beam"]["pdf1"] != pdf
+    or card["beam"]["pdf2"] != pdf
+    or not os.path.samefile(paths.find_set(pdf), "/data/LHAPDF")
+):
+    raise SystemExit(f"MG7 did not use the shared PDF set: {paths}")
+
+for key, env in (("delphes_path", "DELPHES_HOME"), ("madanalysis5_path", "MA5_BASE")):
+    if not os.path.samefile(options[key], os.environ[env]):
+        raise SystemExit(f"Unexpected MG7 {key}: {options[key]}")
+with uproot.open(run / "tag_1_delphes_events.root") as root_file:
+    if root_file["Delphes"].num_entries != showered:
+        raise SystemExit("MG7 Delphes and HepMC event counts differ")
+
+# MG7 can report success even when a fallback card skips the analysis.
+# cspell:ignore Reco
+for name, expected in (
+    ("PARTON_ANALYSIS_analysis1", requested),
+    ("HADRON_ANALYSIS_analysis2_BasicReco", showered),
+    ("HADRON_ANALYSIS_analysis2_CMSReco", showered),
+):
+    report = process / "HTML/run_01" / f"tag_1_MA5_{name}"
+    files = list(report.rglob("histos.saf"))
+    if len(files) != 1:
+        raise SystemExit(f"Expected one MA5 histogram file under {report}, got {files}")
+    histogram = files[0]
+    counts = re.search(r"^\s*(\d+)\s+(\d+)\s+# nevents", histogram.read_text(), re.M)
+    if not counts or sum(map(int, counts.groups())) != expected:
+        raise SystemExit(f"Expected {expected} events in {histogram}")
+    print(f"[smoke] MG7 MA5 {name}: {expected} events")
+
+# Probe the installed programs without letting MG7 build missing ones.
+# cspell:ignore bstrahl beamstrahlung
+pythia = options["pythia8_path"]
+main = Path(pythia) / "share/Pythia8/examples/main164_djr/main164"
+if not (
+    os.access(main, os.X_OK)
+    and misc.pythia8_main164_knows_jet_samples(main)
+    and misc.pythia8_main164_knows_matching_djr(main)
+):
+    raise SystemExit("MG7 cannot use the MLM jet analysis settings")
+if not py8_bstrahl.find_binary(None, pythia):
+    raise SystemExit("MG7 cannot find the beamstrahlung shower program")
+
+# The LHE header embeds free-form cards. Read the records directly.
+events = 0
+cross_section = None
+with gzip.open(run / "events.lhe.gz", "rt") as source:
+    for line in source:
+        if line.strip() == "<init>":
+            next(source)
+            cross_section = float(next(source).split()[0])
+        elif line.strip() == "</event>":
+            events += 1
+if events != requested:
+    raise SystemExit(f"MG7 generated {events} events, expected {requested}")
+if cross_section is None or not math.isfinite(cross_section) or cross_section <= 0:
+    raise SystemExit(f"Invalid MG7 cross section: {cross_section}")
+print(f"[smoke] MG7: {events} LHE events, {cross_section:g} pb")
+PY
+stage "MG7 completed in ${mg7_seconds}s with $mg7_hepmc_events HepMC events"
+last_completed_stage=$current_stage
+
 current_stage='summary generation'
 cat >"$smoke_dir/summary.env" <<EOF
 smoke_runtime=$smoke_runtime
 requested_events=$smoke_events
 mg5_seconds=$mg5_seconds
+mg7_seconds=$mg7_seconds
+mg7_hepmc_events=$mg7_hepmc_events
 ma5_seconds=$ma5_seconds
 delphes_events=$delphes_events
 events_with_jets=$events_with_jets
@@ -522,6 +669,8 @@ cat >"$smoke_dir/summary.md" <<EOF
 | Result | Value |
 | --- | ---: |
 | Requested events | $smoke_events |
+| MG7 LHE events | $smoke_events |
+| MG7 HepMC events | $mg7_hepmc_events |
 | Delphes events | $delphes_events |
 | Events with jets | $events_with_jets |
 | MA5 processed events | $processed_events |

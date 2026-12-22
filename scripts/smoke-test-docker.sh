@@ -44,7 +44,7 @@ command -v docker >/dev/null
 command -v timeout >/dev/null
 
 started_at=$(date +%s)
-if timeout --foreground --signal=TERM --kill-after=10s 180s \
+if timeout --foreground --signal=TERM --kill-after=10s 300s \
   docker run --rm -i --network none \
   --env "SMOKE_EVENTS=$smoke_events" \
   --env SMOKE_RUNTIME=docker \
