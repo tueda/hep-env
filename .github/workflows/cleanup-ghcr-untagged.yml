@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     concurrency:
       group: ghcr-package
-      # queue: max  # See: https://github.com/rhysd/actionlint/issues/657
+      queue: max
     permissions:
       packages: write
     steps:

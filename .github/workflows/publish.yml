@@ -2,6 +2,7 @@ name: Build and Publish Image
 
 on:
   push:
+    paths-ignore: [.pre-commit-config.yaml]
   workflow_dispatch:
 
 concurrency:
@@ -315,7 +316,7 @@ jobs:
       with_latest: ${{ steps.vars.outputs.with_latest }}
     concurrency:
       group: ghcr-package
-      # queue: max  # See: https://github.com/rhysd/actionlint/issues/657
+      queue: max
     permissions:
       contents: read
       packages: write
